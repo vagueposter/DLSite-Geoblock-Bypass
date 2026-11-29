@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DLSite Geoblock Bypass — Debug Console</title>
+  <link rel="stylesheet" href="debug.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="title-group">
+      <h1>DLSite Geoblock Bypass Debug Console</h1>
+      <span id="activeBadge" class="badge">Active: None</span>
+    </div>
+    <div class="controls">
+      <label class="chip"><input type="checkbox" id="filterProbe" checked /> Proxy Probes</label>
+      <label class="chip"><input type="checkbox" id="filterProxy" checked /> Proxied Requests</label>
+      <label class="chip"><input type="checkbox" id="filterDirect" checked /> Direct Requests</label>
+      <input type="text" id="searchInput" placeholder="Filter URL or proxy..." />
+      <label class="chip"><input type="checkbox" id="autoScrollToggle" checked /> Auto-scroll</label>
+      <button id="pauseBtn" class="btn">Pause</button>
+      <button id="refreshPoolBtn" class="btn primary">Refresh Proxies</button>
+      <button id="clearBtn" class="btn">Clear</button>
+    </div>
+  </header>
+
+  <main class="table-wrap" id="tableWrap">
+    <table class="log-table">
+      <thead>
+        <tr>
+          <th data-sort="ts" class="col-ts sortable">Time <span class="sort-ind">▲</span></th>
+          <th data-sort="category" class="col-cat sortable">Connection <span class="sort-ind"></span></th>
+          <th data-sort="resourceType" class="col-type sortable">Type <span class="sort-ind"></span></th>
+          <th data-sort="message" class="col-msg sortable">Target / URL <span class="sort-ind"></span></th>
+          <th data-sort="detail" class="col-detail sortable">Result <span class="sort-ind"></span></th>
+        </tr>
+      </thead>
+      <tbody id="logBody"></tbody>
+    </table>
+  </main>
+  <script type="module" src="debug.js"></script>
+</body>
+</html>

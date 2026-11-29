@@ -1,0 +1,10 @@
+{
+  "name": "dlsite-geoblock-bypass",
+  "version": "1.0.0",
+  "description": "Firefox extension that automatically bypasses DLSite regional geoblocks via verified public Japanese proxies.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}

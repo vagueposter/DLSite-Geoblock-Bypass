@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DLSite Geoblock Bypass</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>DLSite Geoblock Bypass</h1>
+        <p class="subtitle">Zero-config Japanese proxy router</p>
+      </div>
+      <label class="switch" title="Enable/Disable extension">
+        <input type="checkbox" id="enabledToggle" />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="card status-card">
+      <div class="row">
+        <span class="label">Active JP Proxy</span>
+        <span id="activeProxy" class="value mono">None</span>
+      </div>
+      <div class="row">
+        <span class="label">Verified / Remembered</span>
+        <span id="poolCounts" class="value">0 / 0</span>
+      </div>
+      <div class="row">
+        <span class="label">Pages Bypassed</span>
+        <span id="bypassCount" class="value">0</span>
+      </div>
+      <div class="actions">
+        <button id="refreshBtn" class="btn primary">Refresh Proxy Pool</button>
+        <button id="clearMemoryBtn" class="btn secondary">Clear Memory</button>
+        <button id="debugBtn" class="btn secondary">Debug Console</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Configuration</h2>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Proxy All DLSite Pages</div>
+          <div class="toggle-desc">Show region-hidden works in search &amp; listings</div>
+        </div>
+        <label class="switch" title="Always proxy www.dlsite.com HTML &amp; product APIs">
+          <input type="checkbox" id="alwaysProxyToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="field checkbox-field">
+        <label>
+          <input type="checkbox" id="showToastToggle" />
+          Show status toast on DLSite pages
+        </label>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="probeTimeoutInput">Probe Timeout (ms)</label>
+          <input type="number" id="probeTimeoutInput" min="1000" max="20000" step="500" />
+        </div>
+        <div class="field">
+          <label for="maxRetriesInput">Max Retries</label>
+          <input type="number" id="maxRetriesInput" min="1" max="10" step="1" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="customProxyInput">Custom JP Proxy (optional)</label>
+        <input type="text" id="customProxyInput" placeholder="e.g. socks5://1.2.3.4:1080 or 1.2.3.4:3128" />
+      </div>
+
+      <button id="saveConfigBtn" class="btn primary full">Save Settings</button>
+      <div id="saveStatus" class="save-status"></div>
+    </section>
+
+    <section class="card">
+      <h2>Remembered Proxies</h2>
+      <ul id="rememberedList" class="list empty">
+        <li>No remembered proxies yet.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Proxy Sources</h2>
+      <ul id="sourceList" class="list empty">
+        <li>Not fetched yet.</li>
+      </ul>
+    </section>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

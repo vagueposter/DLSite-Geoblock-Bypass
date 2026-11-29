@@ -1,0 +1,62 @@
+{
+  "manifest_version": 2,
+  "name": "DLSite Geoblock Bypass",
+  "version": "1.0.0",
+  "description": "Bypass DLSite regional geoblocks by routing blocked product pages through verified public Japanese proxies with automatic failover.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "dlsite-geoblock-bypass@local.addon",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "permissions": [
+    "proxy",
+    "webRequest",
+    "webRequestBlocking",
+    "storage",
+    "tabs",
+    "*://*.dlsite.com/*",
+    "https://cdn.jsdelivr.net/*",
+    "https://api.proxyscrape.com/*",
+    "https://proxylist.geonode.com/*",
+    "https://raw.githubusercontent.com/*"
+  ],
+  "background": {
+    "page": "src/background.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.dlsite.com/*",
+        "http://www.dlsite.com/*"
+      ],
+      "js": [
+        "src/content/detector.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_action": {
+    "default_title": "DLSite Geoblock Bypass",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "96": "icons/icon-96.png"
+    },
+    "default_popup": "src/popup/popup.html"
+  }
+}

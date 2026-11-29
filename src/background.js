@@ -1,0 +1,377 @@
+import { DlsiteRouter } from "./proxy/router.js";
+import { ProxyPool, isProbeResponseUnblocked } from "./proxy/pool.js";
+import { filterSafeCookies, upgradeHttpToHttps } from "./proxy/security.js";
+
+const STORAGE_KEY_CONFIG = "dlsite_config_v1";
+
+export const DEFAULT_CONFIG = {
+  enabled: true,
+  mode: "auto", // "auto" | "always"
+  showToast: true,
+  probeTimeoutMs: 3000,
+  probeConcurrency: 8,
+  probeProductId: "RJ265004",
+  maxRetries: 1,
+  customProxy: ""
+};
+
+let config = { ...DEFAULT_CONFIG };
+let bypassCount = 0;
+/** @type {Map<string, object>} requestId -> proxy used */
+const proxiedRequests = new Map();
+
+const MAX_LOGS = 500;
+const logs = [];
+let logSeq = 0;
+
+function pushLog(category, level, message, detail = "", resourceType = "") {
+  logs.push({
+    id: ++logSeq,
+    ts: new Date().toISOString(),
+    category, // "probe" | "proxy" | "direct" | "system"
+    level,    // "info" | "ok" | "warn" | "error"
+    resourceType,
+    message,
+    detail
+  });
+  if (logs.length > MAX_LOGS) {
+    logs.splice(0, logs.length - MAX_LOGS);
+  }
+}
+
+function isDlsiteDomain(url) {
+  return /^https?:\/\/([^/]+\.)?dlsite\.(com|jp)(\/|$)/i.test(url || "");
+}
+
+const getConfig = () => config;
+
+let router;
+
+const pool = new ProxyPool({
+  storage: browser.storage.local,
+  getConfig,
+  probeFn: async (proxy, probeUrl, timeoutMs, productId) => {
+    const start = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const proxyLabel = `${proxy.type}://${proxy.host}:${proxy.port}`;
+    pushLog("probe", "info", proxyLabel, `probing (${proxy.source || "memory"})`, "probe");
+    router.setProbeOverride(probeUrl, proxy);
+    try {
+      const res = await fetch(probeUrl, {
+        signal: controller.signal,
+        cache: "no-store",
+        credentials: "omit"
+      });
+      const latencyMs = Date.now() - start;
+      if (!res.ok) {
+        pushLog("probe", "warn", proxyLabel, `HTTP ${res.status} (${latencyMs}ms)`, "probe");
+        return { ok: false, latencyMs, reason: `HTTP ${res.status}` };
+      }
+      const text = await res.text();
+      const unblocked = isProbeResponseUnblocked(text, productId);
+      pushLog(
+        "probe",
+        unblocked ? "ok" : "warn",
+        proxyLabel,
+        `${unblocked ? "UNBLOCKED" : "GEOBLOCKED"} (${latencyMs}ms)`,
+        "probe"
+      );
+      return {
+        ok: unblocked,
+        latencyMs,
+        reason: unblocked ? "ok" : "geoblocked"
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - start;
+      pushLog("probe", "error", proxyLabel, `${err.message} (${latencyMs}ms)`, "probe");
+      return { ok: false, latencyMs, reason: err.message };
+    } finally {
+      clearTimeout(timer);
+      router.clearProbeOverride(probeUrl);
+    }
+  }
+});
+
+router = new DlsiteRouter({ pool, getConfig });
+
+async function loadConfig() {
+  try {
+    const data = await browser.storage.local.get(STORAGE_KEY_CONFIG);
+    if (data?.[STORAGE_KEY_CONFIG]) {
+      config = { ...DEFAULT_CONFIG, ...data[STORAGE_KEY_CONFIG] };
+    }
+  } catch {
+    // Use defaults
+  }
+}
+
+async function saveConfig(patch) {
+  config = { ...config, ...patch };
+  try {
+    await browser.storage.local.set({ [STORAGE_KEY_CONFIG]: config });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+// Register Firefox proxy listener
+browser.proxy.onRequest.addListener(
+  async (details) => {
+    if (
+      config.enabled &&
+      config.mode === "always" &&
+      !config.customProxy?.trim() &&
+      !router.probeOverrides.has(details.url) &&
+      isDlsiteDomain(details.url) &&
+      !pool.getActiveProxy()
+    ) {
+      await pool.ensureActiveProxy();
+    }
+    const decision = router.handleProxyRequest(details);
+    if (isDlsiteDomain(details.url) && !router.probeOverrides.has(details.url)) {
+      if (decision && decision.type !== "direct") {
+        if (details.requestId) {
+          proxiedRequests.set(details.requestId, {
+            type: decision.type === "socks" ? "socks5" : decision.type,
+            host: decision.host,
+            port: decision.port
+          });
+        }
+        pushLog(
+          "proxy",
+          "ok",
+          details.url,
+          `via ${decision.type}://${decision.host}:${decision.port}`,
+          details.type
+        );
+      } else {
+        pushLog(
+          "direct",
+          "info",
+          details.url,
+          config.enabled ? "excluded or not blocked" : "extension disabled",
+          details.type
+        );
+      }
+    }
+    return decision;
+  },
+  { urls: ["<all_urls>"] }
+);
+
+browser.proxy.onError.addListener(async (error) => {
+  console.warn("[DLSitePassthrough] Proxy error:", error?.message || error);
+  const active = pool.getActiveProxy();
+  pushLog("probe", "error", `Runtime proxy error: ${error?.message || error}`, active ? `${active.host}:${active.port}` : "", "probe");
+  if (active) {
+    await pool.markFailed(active);
+  }
+});
+
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    const upgraded = upgradeHttpToHttps(details.url);
+    if (upgraded) {
+      return { redirectUrl: upgraded };
+    }
+  },
+  { urls: ["http://www.dlsite.com/*"] },
+  ["blocking"]
+);
+
+browser.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    if (!proxiedRequests.has(details.requestId) || !Array.isArray(details.requestHeaders)) {
+      return;
+    }
+    const headers = [];
+    for (const h of details.requestHeaders) {
+      if (h.name.toLowerCase() === "cookie") {
+        const filtered = filterSafeCookies(h.value);
+        if (filtered) {
+          headers.push({ name: h.name, value: filtered });
+        }
+      } else {
+        headers.push(h);
+      }
+    }
+    return { requestHeaders: headers };
+  },
+  { urls: ["https://www.dlsite.com/*"] },
+  ["blocking", "requestHeaders"]
+);
+
+browser.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (!proxiedRequests.has(details.requestId) || !Array.isArray(details.responseHeaders)) {
+      return;
+    }
+    const responseHeaders = details.responseHeaders.filter(
+      (h) => h.name.toLowerCase() !== "set-cookie"
+    );
+    return { responseHeaders };
+  },
+  { urls: ["https://www.dlsite.com/*"] },
+  ["blocking", "responseHeaders"]
+);
+
+browser.webRequest.onCompleted.addListener(
+  (details) => {
+    proxiedRequests.delete(details.requestId);
+  },
+  { urls: ["*://www.dlsite.com/*"] }
+);
+
+browser.webRequest.onErrorOccurred.addListener(
+  async (details) => {
+    const failedProxy = proxiedRequests.get(details.requestId);
+    proxiedRequests.delete(details.requestId);
+    if (!failedProxy || router.probeOverrides.has(details.url)) {
+      return;
+    }
+
+    const proxyLabel = `${failedProxy.type}://${failedProxy.host}:${failedProxy.port}`;
+    pushLog("probe", "error", proxyLabel, `request failed: ${details.error}`, details.type);
+
+    await pool.markFailed(failedProxy);
+
+    if (details.type !== "main_frame" || details.tabId < 0) {
+      return;
+    }
+
+    const attempt = router.incrementRetry(details.url);
+    if (attempt > (config.maxRetries ?? 1)) {
+      pushLog("probe", "warn", details.url, `max retries (${config.maxRetries ?? 1}) reached after proxy failure`, details.type);
+      return;
+    }
+
+    const nextProxy = await pool.ensureActiveProxy();
+    if (nextProxy) {
+      pushLog("probe", "info", `${nextProxy.type}://${nextProxy.host}:${nextProxy.port}`, "failing over & reloading tab", details.type);
+      router.markTabProxied(details.tabId, details.url);
+      browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
+    }
+  },
+  { urls: ["*://www.dlsite.com/*"] }
+);
+
+browser.tabs.onRemoved.addListener((tabId) => {
+  router.clearTab(tabId);
+});
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  return handleMessage(msg, sender);
+});
+
+async function handleMessage(msg, sender) {
+  if (!msg || !msg.type) return;
+
+  switch (msg.type) {
+    case "GET_STATUS": {
+      return {
+        config,
+        pool: pool.getStatus(),
+        bypassCount
+      };
+    }
+
+    case "GET_LOGS": {
+      const sinceId = Number(msg.sinceId) || 0;
+      return {
+        logs: sinceId > 0 ? logs.filter((l) => l.id > sinceId) : logs,
+        pool: pool.getStatus()
+      };
+    }
+
+    case "CLEAR_LOGS": {
+      logs.length = 0;
+      return { ok: true };
+    }
+
+    case "UPDATE_CONFIG": {
+      await saveConfig(msg.patch || {});
+      return { config, pool: pool.getStatus() };
+    }
+
+    case "REFRESH_PROXIES": {
+      await pool.ensureActiveProxy({ forceRefresh: true });
+      return { config, pool: pool.getStatus() };
+    }
+
+    case "CLEAR_MEMORY": {
+      await pool.clearMemory();
+      return { config, pool: pool.getStatus() };
+    }
+
+    case "BLOCK_DETECTED": {
+      if (!config.enabled) {
+        return { action: "disabled" };
+      }
+      const tabId = sender?.tab?.id;
+      const url = msg.url || sender?.tab?.url;
+      const attempt = router.incrementRetry(url);
+
+      if (attempt > (config.maxRetries ?? 1)) {
+        return { action: "exhausted", attempt };
+      }
+
+      // If we already tried proxying and it still showed the restricted page,
+      // the current proxy is either non-JP or blocked -> rotate to next proxy.
+      if (attempt > 1) {
+        const current = pool.getActiveProxy();
+        if (current) {
+          await pool.markFailed(current);
+        }
+      }
+
+      const active = await pool.ensureActiveProxy();
+      if (!active && !config.customProxy?.trim()) {
+        return { action: "no_proxy", attempt };
+      }
+
+      router.markTabProxied(tabId, url);
+      return {
+        action: "reload",
+        attempt,
+        proxy: active || { type: "custom", host: config.customProxy, port: "" }
+      };
+    }
+
+    case "UNBLOCKED_LOADED": {
+      const tabId = sender?.tab?.id;
+      const url = msg.url || sender?.tab?.url;
+      const wasProxied = router.proxiedTabs.has(tabId) || config.mode === "always";
+      router.resetRetry(url);
+      if (wasProxied) {
+        bypassCount += 1;
+        const active = pool.getActiveProxy();
+        if (active) {
+          await pool.markSuccess(active);
+        }
+      }
+      return { ok: true, wasProxied };
+    }
+
+    case "RETRY_URL": {
+      const tabId = sender?.tab?.id;
+      const url = msg.url || sender?.tab?.url;
+      router.resetRetry(url);
+      const current = pool.getActiveProxy();
+      if (current) await pool.markFailed(current);
+      const active = await pool.ensureActiveProxy({ forceRefresh: true });
+      if (!active) return { action: "no_proxy" };
+      router.markTabProxied(tabId, url);
+      return { action: "reload", proxy: active };
+    }
+
+    default:
+      return;
+  }
+}
+
+// Startup initialization: load saved config & proxy memory only (no network requests until DLSite is accessed)
+(async () => {
+  await loadConfig();
+  await pool.init();
+})();
