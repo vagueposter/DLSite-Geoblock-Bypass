@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "DLSite Geoblock Bypass",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Bypass DLSite regional geoblocks by routing blocked product pages through verified public Japanese proxies with automatic failover.",
   "icons": {
     "16": "icons/icon-16.png",

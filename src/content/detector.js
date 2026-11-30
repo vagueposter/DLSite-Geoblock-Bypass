@@ -194,6 +194,16 @@
     }
   }
 
+  // Listen for background failover exhaustion so the loading toast doesn't stay stuck
+  browser.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === "PROXY_FAILED") {
+      showToast("Proxy connection failed. Click Retry to try another JP proxy.", {
+        isError: true,
+        showRetry: true
+      });
+    }
+  });
+
   // Run on initial load and watch for Nuxt client-side route changes
   let lastHref = window.location.href;
   checkPage();

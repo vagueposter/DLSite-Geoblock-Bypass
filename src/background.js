@@ -21,8 +21,11 @@ let bypassCount = 0;
 const proxiedRequests = new Map();
 
 const MAX_LOGS = 500;
+const MAX_PROXY_FAILOVERS = 3;
 const logs = [];
 let logSeq = 0;
+/** @type {Map<string, number>} normalizedUrl -> consecutive network/proxy failover count */
+const failoverCounts = new Map();
 
 function pushLog(category, level, message, detail = "", resourceType = "") {
   logs.push({
@@ -219,6 +222,9 @@ browser.webRequest.onHeadersReceived.addListener(
 browser.webRequest.onCompleted.addListener(
   (details) => {
     proxiedRequests.delete(details.requestId);
+    if (details.type === "main_frame") {
+      failoverCounts.delete(details.url);
+    }
   },
   { urls: ["*://www.dlsite.com/*"] }
 );
@@ -240,17 +246,23 @@ browser.webRequest.onErrorOccurred.addListener(
       return;
     }
 
-    const attempt = router.incrementRetry(details.url);
-    if (attempt > (config.maxRetries ?? 1)) {
-      pushLog("probe", "warn", details.url, `max retries (${config.maxRetries ?? 1}) reached after proxy failure`, details.type);
+    const failovers = (failoverCounts.get(details.url) || 0) + 1;
+    failoverCounts.set(details.url, failovers);
+
+    if (failovers > MAX_PROXY_FAILOVERS) {
+      pushLog("probe", "warn", details.url, `max proxy failovers (${MAX_PROXY_FAILOVERS}) reached`, details.type);
+      browser.tabs.sendMessage(details.tabId, { type: "PROXY_FAILED" }).catch(() => {});
       return;
     }
 
     const nextProxy = await pool.ensureActiveProxy();
     if (nextProxy) {
-      pushLog("probe", "info", `${nextProxy.type}://${nextProxy.host}:${nextProxy.port}`, "failing over & reloading tab", details.type);
+      pushLog("probe", "info", `${nextProxy.type}://${nextProxy.host}:${nextProxy.port}`, `failing over (${failovers}/${MAX_PROXY_FAILOVERS}) & reloading tab`, details.type);
       router.markTabProxied(details.tabId, details.url);
       browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
+    } else {
+      pushLog("probe", "warn", details.url, "no backup JP proxy available", details.type);
+      browser.tabs.sendMessage(details.tabId, { type: "PROXY_FAILED" }).catch(() => {});
     }
   },
   { urls: ["*://www.dlsite.com/*"] }

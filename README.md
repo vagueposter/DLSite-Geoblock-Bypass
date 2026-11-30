@@ -30,4 +30,4 @@ Zero-config Firefox extension that bypasses DLSite regional geoblocks by routing
 - **Steps:**
   1. Clone or extract the source repository.
   2. Run `npm run build` (executes `scripts/build.mjs`).
-  3. Output package is written to `dist/dlsite-geoblock-bypass-1.0.0.zip`.
+  3. Output package is written to `dist/dlsite-geoblock-bypass-1.0.1.zip`.

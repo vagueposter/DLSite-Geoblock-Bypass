@@ -175,10 +175,25 @@ export class ProxyPool {
   async ensureActiveProxy({ forceRefresh = false } = {}) {
     if (!forceRefresh) {
       const current = this.getActiveProxy();
-      if (current) return current;
+      if (current) {
+        this.warmBackupInBackground();
+        return current;
+      }
     }
     await this.replenish({ forceRefresh });
     return this.getActiveProxy();
+  }
+
+  /**
+   * If fewer than 2 verified proxies are ready, probes in the background
+   * so a fast fallback is ready if the active proxy fails mid-request.
+   */
+  warmBackupInBackground(minReady = 2) {
+    const readyCount = this.verified.filter((p) => !this.isInCooldown(p)).length;
+    if (readyCount >= minReady || this._replenishPromise) {
+      return;
+    }
+    this.replenish({ forceRefresh: false }).catch(() => {});
   }
 
   async replenish({ forceRefresh = false } = {}) {
