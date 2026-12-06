@@ -30,7 +30,7 @@ function renderStatus(data) {
   alwaysProxyToggle.checked = config.mode === "always";
   showToastToggle.checked = config.showToast !== false;
   probeTimeoutInput.value = config.probeTimeoutMs || 3000;
-  maxRetriesInput.value = config.maxRetries ?? 1;
+  maxRetriesInput.value = config.maxRetries ?? 2;
   customProxyInput.value = config.customProxy || "";
 
   if (config.customProxy?.trim()) {
@@ -115,7 +115,7 @@ saveConfigBtn.addEventListener("click", async () => {
     mode: alwaysProxyToggle.checked ? "always" : "auto",
     showToast: showToastToggle.checked,
     probeTimeoutMs: Math.max(1000, Number(probeTimeoutInput.value) || 3000),
-    maxRetries: Math.max(1, Number(maxRetriesInput.value) || 1),
+    maxRetries: Math.max(1, Number(maxRetriesInput.value) || 2),
     customProxy: customProxyInput.value.trim()
   };
   const data = await browser.runtime.sendMessage({ type: "UPDATE_CONFIG", patch });

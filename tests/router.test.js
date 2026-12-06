@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isEligibleDlsiteUrl,
+  isGeoblockRedirect,
   toFirefoxProxyInfo,
   parseCustomProxyString,
   DlsiteRouter
@@ -86,4 +87,25 @@ test("DlsiteRouter routes auto vs always mode and probe overrides", () => {
     port: 54322,
     proxyDNS: true
   });
+});
+
+test("isGeoblockRedirect detects /aix/ and product redirects to /home/ without matching normal redirects", () => {
+  assert.equal(
+    isGeoblockRedirect("https://www.dlsite.com/aix/work/=/product_id/RJ01622268.html", 302, "https://www.dlsite.com/home/"),
+    true
+  );
+  assert.equal(
+    isGeoblockRedirect("https://www.dlsite.com/maniax/announce/=/product_id/RJ01622268.html", 302, "/"),
+    true
+  );
+  // Floor-to-floor product redirect is NOT a geoblock redirect
+  assert.equal(
+    isGeoblockRedirect("https://www.dlsite.com/maniax/work/=/product_id/RJ01622268.html", 301, "/aix/work/=/product_id/RJ01622268.html"),
+    false
+  );
+  // Age check / login redirects are NOT geoblock redirects
+  assert.equal(
+    isGeoblockRedirect("https://www.dlsite.com/maniax/work/=/product_id/RJ265004.html", 302, "https://www.dlsite.com/maniax/age_check"),
+    false
+  );
 });

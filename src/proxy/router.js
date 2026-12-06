@@ -50,6 +50,29 @@ export function isEligibleDlsiteUrl(url, type = "main_frame") {
 }
 
 /**
+ * Determines whether an HTTP redirect from a DLSite product/floor URL back to
+ * the generic home page (/ or /home/) is a server-side geoblock redirect.
+ * @param {string} requestUrl
+ * @param {number} statusCode
+ * @param {string} locationHeader
+ * @returns {boolean}
+ */
+export function isGeoblockRedirect(requestUrl, statusCode, locationHeader) {
+  if (!requestUrl || !locationHeader) return false;
+  if (![301, 302, 303, 307, 308].includes(statusCode)) return false;
+  if (!/\/(work|announce)\/=\/|product_id=|\/[RBV]J\d+|\/aix(\/|$)/i.test(requestUrl)) {
+    return false;
+  }
+  try {
+    const target = new URL(locationHeader, requestUrl);
+    if (!/^(www\.)?dlsite\.com$/i.test(target.host)) return false;
+    return /^\/(home\/?)?$/i.test(target.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Normalizes a DLSite URL to a canonical cache key (pathname + search, https).
  * @param {string} url
  * @returns {string}

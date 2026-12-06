@@ -1,4 +1,4 @@
-import { DlsiteRouter } from "./proxy/router.js";
+import { DlsiteRouter, isGeoblockRedirect } from "./proxy/router.js";
 import { ProxyPool, isProbeResponseUnblocked } from "./proxy/pool.js";
 import { filterSafeCookies, upgradeHttpToHttps } from "./proxy/security.js";
 
@@ -8,10 +8,10 @@ export const DEFAULT_CONFIG = {
   enabled: true,
   mode: "auto", // "auto" | "always"
   showToast: true,
-  probeTimeoutMs: 3000,
-  probeConcurrency: 8,
+  probeTimeoutMs: 4500,
+  probeConcurrency: 12,
   probeProductId: "RJ265004",
-  maxRetries: 1,
+  maxRetries: 2,
   customProxy: ""
 };
 
@@ -206,8 +206,56 @@ browser.webRequest.onBeforeSendHeaders.addListener(
 );
 
 browser.webRequest.onHeadersReceived.addListener(
-  (details) => {
-    if (!proxiedRequests.has(details.requestId) || !Array.isArray(details.responseHeaders)) {
+  async (details) => {
+    const headers = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
+    const wasProxied = proxiedRequests.has(details.requestId);
+
+    // Intercept server-side geoblock redirects (e.g. /aix/work/... -> 302 /home/)
+    if (
+      config.enabled &&
+      details.type === "main_frame" &&
+      !router.probeOverrides.has(details.url)
+    ) {
+      const locHeader = headers.find((h) => h.name.toLowerCase() === "location");
+      if (locHeader && isGeoblockRedirect(details.url, details.statusCode, locHeader.value)) {
+        pushLog(
+          "proxy",
+          "info",
+          details.url,
+          `geoblock redirect (${details.statusCode} -> ${locHeader.value}) detected`,
+          details.type
+        );
+        const attempt = router.incrementRetry(details.url);
+        if (wasProxied) {
+          const failedProxy = proxiedRequests.get(details.requestId);
+          proxiedRequests.delete(details.requestId);
+          if (failedProxy) {
+            await pool.markFailed(failedProxy);
+          }
+        }
+        if (attempt <= (config.maxRetries ?? 2)) {
+          const active = await pool.ensureActiveProxy();
+          if (active || config.customProxy?.trim()) {
+            router.markTabProxied(details.tabId, details.url);
+            pushLog(
+              "proxy",
+              "info",
+              details.url,
+              `reloading via JP proxy (${active ? `${active.type}://${active.host}:${active.port}` : "custom"})`,
+              details.type
+            );
+            if (typeof details.tabId === "number" && details.tabId >= 0) {
+              browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
+              return { cancel: true };
+            }
+            return { redirectUrl: details.url };
+          }
+          pushLog("proxy", "warn", details.url, "no working JP proxy available for redirect retry", details.type);
+        }
+      }
+    }
+
+    if (!wasProxied || !Array.isArray(details.responseHeaders)) {
       return;
     }
     const responseHeaders = details.responseHeaders.filter(
@@ -324,17 +372,17 @@ async function handleMessage(msg, sender) {
       const url = msg.url || sender?.tab?.url;
       const attempt = router.incrementRetry(url);
 
-      if (attempt > (config.maxRetries ?? 1)) {
-        return { action: "exhausted", attempt };
-      }
-
-      // If we already tried proxying and it still showed the restricted page,
-      // the current proxy is either non-JP or blocked -> rotate to next proxy.
-      if (attempt > 1) {
+      // If we already tried proxying and it still showed the restricted/error page,
+      // the current proxy is either non-JP or blocked -> mark it failed so we rotate.
+      if (attempt > 1 || (typeof tabId === "number" && router.proxiedTabs.has(tabId))) {
         const current = pool.getActiveProxy();
         if (current) {
           await pool.markFailed(current);
         }
+      }
+
+      if (attempt > (config.maxRetries ?? 2)) {
+        return { action: "exhausted", attempt };
       }
 
       const active = await pool.ensureActiveProxy();
