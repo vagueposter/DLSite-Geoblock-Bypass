@@ -12,14 +12,32 @@ export const PROXY_SOURCES = [
   {
     id: "geonode",
     name: "GeoNode JP (Uptime)",
-    url: "https://proxylist.geonode.com/api/proxy-list?limit=50&page=1&sort_by=upTime&sort_type=desc&country=JP",
+    url: "https://proxylist.geonode.com/api/proxy-list?limit=100&page=1&sort_by=upTime&sort_type=desc&country=JP",
     kind: "geonode"
   },
   {
     id: "proxifly",
-    name: "Proxifly JP (jsDelivr)",
-    url: "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/JP/data.json",
+    name: "Proxifly JP (GitHub)",
+    url: "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/JP/data.json",
     kind: "proxifly"
+  },
+  {
+    id: "vakhov",
+    name: "Vakhov Fresh JP",
+    url: "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/proxylist.json",
+    kind: "vakhov"
+  },
+  {
+    id: "monosans",
+    name: "Monosans JP",
+    url: "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies.json",
+    kind: "monosans"
+  },
+  {
+    id: "sunny9577",
+    name: "Sunny9577 JP",
+    url: "https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/proxies.json",
+    kind: "sunny9577"
   },
   {
     id: "proxyscrape-v2-http",
@@ -118,6 +136,74 @@ export function parseProxifly(json) {
   return results;
 }
 
+export function parseVakhov(json) {
+  const list = Array.isArray(json) ? json : [];
+  const results = [];
+  for (const item of list) {
+    if (String(item?.country_code || "").toUpperCase() !== "JP") continue;
+    const isSocks5 = item.socks5 === "1" || item.socks5 === 1 || item.socks5 === true;
+    const isHttps = (item.http === "1" || item.http === 1 || item.http === true) &&
+      (item.ssl === "1" || item.ssl === 1 || item.ssl === true);
+    const type = isSocks5 ? "socks5" : isHttps ? "http" : null;
+    if (!type || !item.ip || !item.port) continue;
+    const up = Number(item.checks_up) || 0;
+    const down = Number(item.checks_down) || 0;
+    const total = up + down;
+    results.push({
+      type,
+      host: String(item.ip).trim(),
+      port: Number(item.port),
+      uptime: total > 0 ? Math.round((up / total) * 100) : 50,
+      latency: Number(item.delay) || 2000,
+      source: "vakhov",
+      isp: ""
+    });
+  }
+  return results;
+}
+
+export function parseMonosans(json) {
+  const list = Array.isArray(json) ? json : [];
+  const results = [];
+  for (const item of list) {
+    if (String(item?.geolocation?.country?.iso_code || "").toUpperCase() !== "JP") continue;
+    if (item.username || item.password) continue;
+    const type = normalizeProtocol(item.protocol);
+    if (!type || !item.host || !item.port) continue;
+    results.push({
+      type,
+      host: String(item.host).trim(),
+      port: Number(item.port),
+      uptime: 70,
+      latency: typeof item.timeout === "number" ? Math.round(item.timeout * 1000) : 2000,
+      source: "monosans",
+      isp: item.asn?.autonomous_system_organization || ""
+    });
+  }
+  return results;
+}
+
+export function parseSunny9577(json) {
+  const list = Array.isArray(json) ? json : [];
+  const results = [];
+  for (const item of list) {
+    if (!/^Japan\b/i.test(String(item?.country || ""))) continue;
+    const rawType = String(item.type || "").toLowerCase();
+    const type = rawType.includes("socks5") ? "socks5" : rawType.includes("http") ? "http" : null;
+    if (!type || !item.ip || !item.port) continue;
+    results.push({
+      type,
+      host: String(item.ip).trim(),
+      port: Number(item.port),
+      uptime: 55,
+      latency: 2000,
+      source: "sunny9577",
+      isp: ""
+    });
+  }
+  return results;
+}
+
 export function parseTextList(text, type, sourceId) {
   const results = [];
   for (const rawLine of String(text || "").split(/\r?\n/)) {
@@ -184,6 +270,12 @@ export async function fetchAllJpProxies(fetchFn = fetch, timeoutMs = 8000) {
         parsed = parseGeoNode(await res.json());
       } else if (src.kind === "proxifly") {
         parsed = parseProxifly(await res.json());
+      } else if (src.kind === "vakhov") {
+        parsed = parseVakhov(await res.json());
+      } else if (src.kind === "monosans") {
+        parsed = parseMonosans(await res.json());
+      } else if (src.kind === "sunny9577") {
+        parsed = parseSunny9577(await res.json());
       } else if (src.kind === "text-http") {
         parsed = parseTextList(await res.text(), "http", src.id);
       } else if (src.kind === "text-socks5") {

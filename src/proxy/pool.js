@@ -209,8 +209,8 @@ export class ProxyPool {
   async _doReplenish(forceRefresh) {
     const config = this.getConfig();
     const targetCount = 3;
-    const concurrency = Math.max(2, Math.min(15, config.probeConcurrency || 8));
-    const timeoutMs = Math.max(1000, config.probeTimeoutMs || 3000);
+    const concurrency = Math.max(2, Math.min(15, config.probeConcurrency || 12));
+    const timeoutMs = Math.max(1000, config.probeTimeoutMs || 4500);
     const productId = config.probeProductId || "RJ265004";
 
     if (forceRefresh) {
@@ -240,7 +240,7 @@ export class ProxyPool {
     const fresh = proxies.filter((p) => !seen.has(proxyKey(p)) && !this.isInCooldown(p));
 
     if (this.probeFn && fresh.length > 0) {
-      await this._probeBatch(fresh.slice(0, 50), targetCount, concurrency, timeoutMs, productId);
+      await this._probeBatch(fresh.slice(0, 250), targetCount, concurrency, timeoutMs, productId);
     }
   }
 
