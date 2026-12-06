@@ -1,5 +1,6 @@
 import { DlsiteRouter, isGeoblockRedirect } from "./proxy/router.js";
 import { ProxyPool, isProbeResponseUnblocked } from "./proxy/pool.js";
+import { proxyKey } from "./proxy/sources.js";
 import { filterSafeCookies, upgradeHttpToHttps } from "./proxy/security.js";
 
 const STORAGE_KEY_CONFIG = "dlsite_config_v1";
@@ -23,10 +24,16 @@ const proxiedRequests = new Map();
 
 const MAX_LOGS = 500;
 const MAX_PROXY_FAILOVERS = 3;
+const RACE_SWITCH_GRACE_MS = 1500;
+const PAGE_LOAD_TIMEOUT_MS = 20000;
 const logs = [];
 let logSeq = 0;
 /** @type {Map<string, number>} normalizedUrl -> consecutive network/proxy failover count */
 const failoverCounts = new Map();
+/** @type {Map<string, { tabId: number, url: string, startAt: number, switched: boolean, timeoutId: any }>} */
+const pendingMainFrames = new Map();
+/** @type {Set<number>} Tabs just switched by background proxy race */
+const raceSwitchedTabs = new Set();
 
 function pushLog(category, level, message, detail = "", resourceType = "") {
   logs.push({
@@ -119,6 +126,103 @@ async function saveConfig(patch) {
   }
 }
 
+function buildRaceUrl(url, nonce) {
+  try {
+    const u = new URL(url);
+    u.searchParams.set("_pt_race", nonce);
+    return u.toString();
+  } catch {
+    return `${url}${url.includes("?") ? "&" : "?"}_pt_race=${nonce}`;
+  }
+}
+
+async function raceRememberedProxies(details, activeProxy) {
+  if (
+    details.type !== "main_frame" ||
+    typeof details.tabId !== "number" ||
+    details.tabId < 0 ||
+    config.customProxy?.trim()
+  ) {
+    return;
+  }
+  if (raceSwitchedTabs.delete(details.tabId)) {
+    return;
+  }
+
+  const activeKey = proxyKey(activeProxy);
+  const candidates = pool
+    ._getSortedMemoryEntries()
+    .filter((p) => proxyKey(p) !== activeKey && !pool.isInCooldown(p))
+    .slice(0, 8);
+
+  if (candidates.length === 0) {
+    return;
+  }
+
+  const timeoutMs = PAGE_LOAD_TIMEOUT_MS;
+  const controller = new AbortController();
+  let winnerFound = false;
+
+  await Promise.allSettled(
+    candidates.map(async (candidate, i) => {
+      const nonce = `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`;
+      const raceUrl = buildRaceUrl(details.url, nonce);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const start = Date.now();
+      router.setProbeOverride(raceUrl, candidate);
+      try {
+        const res = await fetch(raceUrl, {
+          signal: controller.signal,
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "manual"
+        });
+        const latencyMs = Date.now() - start;
+        const loc = res.headers.get("location") || "";
+        const blockedRedirect = isGeoblockRedirect(details.url, res.status, loc);
+        if (!res.ok || blockedRedirect) {
+          return;
+        }
+        if (winnerFound) {
+          return;
+        }
+        winnerFound = true;
+        controller.abort();
+        await pool.markSuccess(candidate, latencyMs);
+
+        const pending = pendingMainFrames.get(details.requestId);
+        if (!pending || pending.switched) {
+          return;
+        }
+        const elapsed = Date.now() - pending.startAt;
+        if (elapsed < RACE_SWITCH_GRACE_MS) {
+          await new Promise((r) => setTimeout(r, RACE_SWITCH_GRACE_MS - elapsed));
+        }
+        const stillPending = pendingMainFrames.get(details.requestId);
+        if (stillPending && !stillPending.switched) {
+          stillPending.switched = true;
+          clearTimeout(stillPending.timeoutId);
+          pendingMainFrames.delete(details.requestId);
+          raceSwitchedTabs.add(details.tabId);
+          pushLog(
+            "proxy",
+            "info",
+            details.url,
+            `switching to faster remembered proxy ${candidate.type}://${candidate.host}:${candidate.port} (${latencyMs}ms)`,
+            details.type
+          );
+          browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
+        }
+      } catch {
+        // Ignore aborted or failed race candidate
+      } finally {
+        clearTimeout(timer);
+        router.clearProbeOverride(raceUrl);
+      }
+    })
+  );
+}
+
 // Register Firefox proxy listener
 browser.proxy.onRequest.addListener(
   async (details) => {
@@ -135,12 +239,53 @@ browser.proxy.onRequest.addListener(
     const decision = router.handleProxyRequest(details);
     if (isDlsiteDomain(details.url) && !router.probeOverrides.has(details.url)) {
       if (decision && decision.type !== "direct") {
+        const proxyEntry = {
+          type: decision.type === "socks" ? "socks5" : decision.type,
+          host: decision.host,
+          port: decision.port
+        };
         if (details.requestId) {
-          proxiedRequests.set(details.requestId, {
-            type: decision.type === "socks" ? "socks5" : decision.type,
-            host: decision.host,
-            port: decision.port
-          });
+          proxiedRequests.set(details.requestId, proxyEntry);
+          if (details.type === "main_frame" && typeof details.tabId === "number" && details.tabId >= 0) {
+            const timeoutId = setTimeout(async () => {
+              const pending = pendingMainFrames.get(details.requestId);
+              if (!pending || pending.switched) return;
+              pending.switched = true;
+              pendingMainFrames.delete(details.requestId);
+              proxiedRequests.delete(details.requestId);
+
+              const proxyLabel = `${proxyEntry.type}://${proxyEntry.host}:${proxyEntry.port}`;
+              pushLog("probe", "error", proxyLabel, `page load timed out after ${PAGE_LOAD_TIMEOUT_MS}ms`, details.type);
+              await pool.markFailed(proxyEntry);
+
+              const failovers = (failoverCounts.get(details.url) || 0) + 1;
+              failoverCounts.set(details.url, failovers);
+              if (failovers > MAX_PROXY_FAILOVERS) {
+                pushLog("probe", "warn", details.url, `max proxy failovers (${MAX_PROXY_FAILOVERS}) reached`, details.type);
+                browser.tabs.sendMessage(details.tabId, { type: "PROXY_FAILED" }).catch(() => {});
+                return;
+              }
+
+              const nextProxy = await pool.ensureActiveProxy();
+              if (nextProxy) {
+                pushLog("probe", "info", `${nextProxy.type}://${nextProxy.host}:${nextProxy.port}`, `timed out, failing over (${failovers}/${MAX_PROXY_FAILOVERS}) & reloading tab`, details.type);
+                router.markTabProxied(details.tabId, details.url);
+                browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
+              } else {
+                pushLog("probe", "warn", details.url, "no backup JP proxy available", details.type);
+                browser.tabs.sendMessage(details.tabId, { type: "PROXY_FAILED" }).catch(() => {});
+              }
+            }, PAGE_LOAD_TIMEOUT_MS);
+
+            pendingMainFrames.set(details.requestId, {
+              tabId: details.tabId,
+              url: details.url,
+              startAt: Date.now(),
+              switched: false,
+              timeoutId
+            });
+            raceRememberedProxies(details, proxyEntry).catch(() => {});
+          }
         }
         pushLog(
           "proxy",
@@ -250,6 +395,11 @@ browser.webRequest.onHeadersReceived.addListener(
               details.type
             );
             if (typeof details.tabId === "number" && details.tabId >= 0) {
+              const pending = pendingMainFrames.get(details.requestId);
+              if (pending) {
+                clearTimeout(pending.timeoutId);
+                pendingMainFrames.delete(details.requestId);
+              }
               browser.tabs.update(details.tabId, { url: details.url }).catch(() => {});
               return { cancel: true };
             }
@@ -275,6 +425,11 @@ browser.webRequest.onHeadersReceived.addListener(
 browser.webRequest.onCompleted.addListener(
   (details) => {
     proxiedRequests.delete(details.requestId);
+    const pending = pendingMainFrames.get(details.requestId);
+    if (pending) {
+      clearTimeout(pending.timeoutId);
+      pendingMainFrames.delete(details.requestId);
+    }
     if (details.type === "main_frame") {
       failoverCounts.delete(details.url);
     }
@@ -286,6 +441,11 @@ browser.webRequest.onErrorOccurred.addListener(
   async (details) => {
     const failedProxy = proxiedRequests.get(details.requestId);
     proxiedRequests.delete(details.requestId);
+    const pending = pendingMainFrames.get(details.requestId);
+    if (pending) {
+      clearTimeout(pending.timeoutId);
+      pendingMainFrames.delete(details.requestId);
+    }
     if (!failedProxy || router.probeOverrides.has(details.url)) {
       return;
     }
