@@ -87,6 +87,9 @@ test("DlsiteRouter routes auto vs always mode and probe overrides", () => {
     port: 54322,
     proxyDNS: true
   });
+  // Unmarking tab/URL stops proxying in auto mode
+  router.unmarkTabProxied(7, url);
+  assert.deepEqual(router.handleProxyRequest({ url, type: "main_frame", tabId: 7 }), { type: "direct" });
 });
 
 test("isGeoblockRedirect detects /aix/ and product redirects to /home/ without matching normal redirects", () => {

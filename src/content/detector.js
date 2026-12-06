@@ -3,23 +3,18 @@
  * Detects geoblocked product pages (.p-restricted) and coordinates JP proxy reload.
  */
 (function () {
-  const RESTRICTED_TEXT_MARKERS = [
-    "お住いの国・地域からは本作品は購入できません",
-    "cannot buy this product from the country/region you live in"
-  ];
+  const RESTRICTED_SELECTOR = 'section.p-restricted, [data-component="work-restricted-message"]';
+
+  function isLoginRequiredNotice(el) {
+    if (!el) return false;
+    const text = el.textContent || "";
+    return text.includes("ユーザー限定") || /exclusive to dlsite users/i.test(text);
+  }
 
   function isGeoblockedPage() {
-    if (document.querySelector("section.p-restricted")) {
-      return true;
-    }
-    const errEl = document.querySelector(".error_message");
-    if (errEl) {
-      const text = errEl.textContent || "";
-      if (RESTRICTED_TEXT_MARKERS.some((m) => text.includes(m))) {
-        return true;
-      }
-    }
-    return false;
+    const restrictedEl = document.querySelector(RESTRICTED_SELECTOR);
+    if (!restrictedEl) return false;
+    return !isLoginRequiredNotice(restrictedEl);
   }
 
   function ensureToastStyles() {
@@ -184,12 +179,21 @@
         if (existing) existing.remove();
       }
     } else {
+      const restrictedEl = document.querySelector(RESTRICTED_SELECTOR);
+      const loginRequired = Boolean(restrictedEl && isLoginRequiredNotice(restrictedEl));
       const res = await browser.runtime.sendMessage({
         type: "UNBLOCKED_LOADED",
-        url: window.location.href
+        url: window.location.href,
+        loginRequired
       });
       if (res?.wasProxied && showToastEnabled) {
-        showToast("Loaded via DLSite Geoblock Bypass");
+        if (loginRequired) {
+          showToast("DLSite login required for this work. Enable 'Pass login cookies' in popup if logged in.", {
+            isError: true
+          });
+        } else {
+          showToast("Loaded via DLSite Geoblock Bypass");
+        }
       }
     }
   }

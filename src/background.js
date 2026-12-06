@@ -12,6 +12,7 @@ export const DEFAULT_CONFIG = {
   probeConcurrency: 12,
   probeProductId: "RJ265004",
   maxRetries: 2,
+  passLoginCookies: false,
   customProxy: ""
 };
 
@@ -185,7 +186,11 @@ browser.webRequest.onBeforeRequest.addListener(
 
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
-    if (!proxiedRequests.has(details.requestId) || !Array.isArray(details.requestHeaders)) {
+    if (
+      config.passLoginCookies ||
+      !proxiedRequests.has(details.requestId) ||
+      !Array.isArray(details.requestHeaders)
+    ) {
       return;
     }
     const headers = [];
@@ -403,6 +408,10 @@ async function handleMessage(msg, sender) {
       const url = msg.url || sender?.tab?.url;
       const wasProxied = router.proxiedTabs.has(tabId) || config.mode === "always";
       router.resetRetry(url);
+      if (msg.loginRequired && !config.passLoginCookies) {
+        router.unmarkTabProxied(tabId, url);
+        return { ok: true, wasProxied };
+      }
       if (wasProxied) {
         bypassCount += 1;
         const active = pool.getActiveProxy();

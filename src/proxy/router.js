@@ -140,6 +140,13 @@ export class DlsiteRouter {
     this.proxiedTabs.delete(tabId);
   }
 
+  unmarkTabProxied(tabId, url) {
+    this.clearTab(tabId);
+    if (url) {
+      this.proxiedUrls.delete(normalizeUrlKey(url));
+    }
+  }
+
   incrementRetry(url) {
     const key = normalizeUrlKey(url);
     const next = (this.retryCounts.get(key) || 0) + 1;

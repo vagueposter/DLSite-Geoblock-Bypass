@@ -8,6 +8,7 @@ const debugBtn = document.getElementById("debugBtn");
 
 const alwaysProxyToggle = document.getElementById("alwaysProxyToggle");
 const showToastToggle = document.getElementById("showToastToggle");
+const passLoginCookiesToggle = document.getElementById("passLoginCookiesToggle");
 const probeTimeoutInput = document.getElementById("probeTimeoutInput");
 const maxRetriesInput = document.getElementById("maxRetriesInput");
 const customProxyInput = document.getElementById("customProxyInput");
@@ -29,6 +30,7 @@ function renderStatus(data) {
   enabledToggle.checked = Boolean(config.enabled);
   alwaysProxyToggle.checked = config.mode === "always";
   showToastToggle.checked = config.showToast !== false;
+  passLoginCookiesToggle.checked = Boolean(config.passLoginCookies);
   probeTimeoutInput.value = config.probeTimeoutMs || 3000;
   maxRetriesInput.value = config.maxRetries ?? 2;
   customProxyInput.value = config.customProxy || "";
@@ -114,6 +116,7 @@ saveConfigBtn.addEventListener("click", async () => {
   const patch = {
     mode: alwaysProxyToggle.checked ? "always" : "auto",
     showToast: showToastToggle.checked,
+    passLoginCookies: passLoginCookiesToggle.checked,
     probeTimeoutMs: Math.max(1000, Number(probeTimeoutInput.value) || 3000),
     maxRetries: Math.max(1, Number(maxRetriesInput.value) || 2),
     customProxy: customProxyInput.value.trim()
